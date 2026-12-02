@@ -1,0 +1,110 @@
+package com.example.apkbuilder
+
+import android.content.Context
+import android.net.Uri
+import java.io.File
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.zip.ZipInputStream
+
+/** التجميع المحلي: الأدوات في filesDir/tc بالشكل jdk/ و gradle/ و sdk/ */
+object Local {
+    fun tc(ctx: Context) = File(ctx.filesDir, "tc")
+    fun java(ctx: Context) = File(tc(ctx), "jdk/bin/java")
+    fun ready(ctx: Context) = java(ctx).exists() && File(tc(ctx), "gradle/lib").isDirectory
+
+    private fun unzip(input: InputStream, dest: File) {
+        val base = dest.canonicalPath
+        ZipInputStream(input).use { z ->
+            while (true) {
+                val e = z.nextEntry ?: break
+                val f = File(dest, e.name)
+                if (!f.canonicalPath.startsWith(base)) continue // حماية zip-slip
+                if (e.isDirectory) f.mkdirs() else { f.parentFile?.mkdirs(); f.outputStream().use { z.copyTo(it) } }
+            }
+        }
+    }
+
+    fun installToolchain(ctx: Context, url: String, log: (String) -> Unit) {
+        val dest = tc(ctx); dest.deleteRecursively(); dest.mkdirs()
+        log("تنزيل وفك الأدوات... (قد يستغرق وقتًا)")
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.instanceFollowRedirects = true
+        c.inputStream.use { unzip(it, dest) }
+        dest.walkTopDown().filter { it.isFile }.forEach { it.setExecutable(true) }
+        log(if (ready(ctx)) "تم تثبيت الأدوات ✓" else "تحذير: بنية الأرشيف ليست jdk/ gradle/ sdk/")
+    }
+
+    fun installToolchainFrom(ctx: Context, uri: Uri, log: (String) -> Unit) {
+        val dest = tc(ctx); dest.deleteRecursively(); dest.mkdirs()
+        log("فك الأدوات من الملف...")
+        ctx.contentResolver.openInputStream(uri)!!.use { unzip(it, dest) }
+        dest.walkTopDown().filter { it.isFile }.forEach { it.setExecutable(true) }
+        log(if (ready(ctx)) "تم تثبيت الأدوات ✓" else "تحذير: بنية الأرشيف ليست jdk/ gradle/ sdk/")
+    }
+
+    fun importProject(ctx: Context, uri: Uri): File {
+        val dir = File(ctx.filesDir, "project"); dir.deleteRecursively(); dir.mkdirs()
+        ctx.contentResolver.openInputStream(uri)!!.use { unzip(it, dir) }
+        val kids = dir.listFiles()!!
+        return if (kids.size == 1 && kids[0].isDirectory) kids[0] else dir
+    }
+
+    fun build(ctx: Context, proj: File, offline: Boolean, release: Boolean, log: (String) -> Unit): File {
+        val root = tc(ctx); val sdk = File(root, "sdk"); File(root, "home").mkdirs()
+        val aapt2 = sdk.walkTopDown().firstOrNull { it.isFile && it.name == "aapt2" }
+        File(proj, "local.properties").writeText("sdk.dir=${sdk.path}\n")
+        val launcher = File(root, "gradle/lib").listFiles()!!.first { it.name.startsWith("gradle-launcher-") }
+        val cmd = mutableListOf(java(ctx).path, "-Xmx1g", "-Djava.io.tmpdir=${ctx.cacheDir.path}",
+            "-cp", launcher.path, "org.gradle.launcher.GradleMain",
+            if (release) "assembleRelease" else "assembleDebug", "--no-daemon", "-Dorg.gradle.appname=gradle")
+        if (offline) cmd += "--offline"
+        if (aapt2 != null) cmd += "-Pandroid.aapt2FromMavenOverride=${aapt2.path}"
+        val pb = ProcessBuilder(cmd).directory(proj).redirectErrorStream(true)
+        pb.environment().apply {
+            put("JAVA_HOME", File(root, "jdk").path)
+            put("ANDROID_HOME", sdk.path); put("ANDROID_SDK_ROOT", sdk.path)
+            put("GRADLE_USER_HOME", File(root, "gh").path)
+            put("HOME", File(root, "home").path)
+        }
+        val p = pb.start()
+        p.inputStream.bufferedReader().forEachLine(log)
+        if (p.waitFor() != 0) error("فشل البناء (راجع السجل)")
+        val v = if (release) "release" else "debug"
+        val apk = proj.walkTopDown()
+            .filter { it.extension == "apk" && "/outputs/apk/$v/" in it.path }
+            .maxByOrNull { it.lastModified() } ?: error("لم يُنتَج ملف APK")
+        val out = File(ctx.getExternalFilesDir(null), "app-$v.apk")
+        if (release && apk.name.contains("unsigned")) sign(ctx, apk, out, log) else apk.copyTo(out, true)
+        return out
+    }
+
+    private fun sign(ctx: Context, input: File, out: File, log: (String) -> Unit) {
+        val root = tc(ctx); val ks = File(root, "home/release.jks")
+        fun exec(vararg c: String) {
+            val pb = ProcessBuilder(*c).redirectErrorStream(true)
+            pb.environment()["JAVA_HOME"] = File(root, "jdk").path
+            val p = pb.start(); p.inputStream.bufferedReader().forEachLine(log)
+            if (p.waitFor() != 0) error("فشل: ${c[0]}")
+        }
+        if (!ks.exists()) {
+            log("إنشاء مفتاح التوقيع...")
+            exec(File(root, "jdk/bin/keytool").path, "-genkeypair", "-keystore", ks.path, "-alias", "key",
+                "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000",
+                "-storepass", "android", "-keypass", "android", "-dname", "CN=APK Builder")
+        }
+        val jar = File(root, "sdk").walkTopDown().firstOrNull { it.name == "apksigner.jar" }
+            ?: error("apksigner.jar غير موجود داخل sdk")
+        log("توقيع APK...")
+        exec(java(ctx).path, "-jar", jar.path, "sign", "--ks", ks.path, "--ks-pass", "pass:android",
+            "--key-pass", "pass:android", "--out", out.path, input.path)
+    }
+
+    fun clean(ctx: Context, log: (String) -> Unit) {
+        File(tc(ctx), "gh").deleteRecursively()
+        File(ctx.filesDir, "project").deleteRecursively()
+        ctx.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+        log("تم مسح الكاش والمشروع. الأدوات ومفتاح التوقيع باقيان، والبناء القادم يحتاج إنترنت.")
+    }
+}
