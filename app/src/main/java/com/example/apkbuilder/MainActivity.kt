@@ -67,6 +67,8 @@ fun App() {
     val sp = remember { ctx.getSharedPreferences("cfg", 0) }
     var url by remember { mutableStateOf(sp.getString("u", "")!!) }
     var ready by remember { mutableStateOf(Local.ready(ctx)) }
+    var licensed by remember { mutableStateOf(Local.licensed(ctx)) }
+    var showTools by remember { mutableStateOf(false) }
     var zip by remember { mutableStateOf<Uri?>(null) }
     var release by remember { mutableStateOf(false) }
     var offline by remember { mutableStateOf(false) }
@@ -85,17 +87,19 @@ fun App() {
     }
 
     val pickTc = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { u ->
-        if (u != null) run { Local.installToolchainFrom(ctx, u, addLog); ready = Local.ready(ctx) }
+        if (u != null) run { Local.installToolchainFrom(ctx, u, addLog); ready = Local.ready(ctx); licensed = Local.licensed(ctx); showTools = false }
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().padding(16.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("1) الأدوات: " + if (ready) "جاهزة ✓" else "غير مثبتة")
+        Text("1) الأدوات: " + if (ready) "جاهزة ✓" + (if (licensed) " (الترخيص مقبول ✓)" else "") else "غير مثبتة")
+        if (ready) TextButton({ showTools = !showTools }) { Text(if (showTools) "إخفاء" else "تغيير الأدوات") }
+        if (!ready || showTools) {
         OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(),
             label = { Text("رابط ZIP للأدوات (jdk / gradle / sdk)") }, singleLine = true)
         Button(enabled = !busy && url.startsWith("http"), modifier = Modifier.fillMaxWidth(), onClick = {
             sp.edit().putString("u", url).apply()
-            run { Local.installToolchain(ctx, url.trim(), addLog); ready = Local.ready(ctx) }
+            run { Local.installToolchain(ctx, url.trim(), addLog); ready = Local.ready(ctx); licensed = Local.licensed(ctx); showTools = false }
         }) { Text("تثبيت الأدوات") }
 
         OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth(),
@@ -103,8 +107,9 @@ fun App() {
             Text("أو: اختيار ZIP الأدوات من الهاتف")
         }
 
-        OutlinedButton(enabled = !busy && ready, modifier = Modifier.fillMaxWidth(),
-            onClick = { run { Local.acceptLicenses(ctx, addLog) } }) { Text("قبول ترخيص Android SDK") }
+        }
+        if (ready && !licensed) OutlinedButton(enabled = !busy, modifier = Modifier.fillMaxWidth(),
+            onClick = { run { Local.acceptLicenses(ctx, addLog); licensed = Local.licensed(ctx) } }) { Text("قبول ترخيص Android SDK") }
 
         Text("2) المشروع")
         OutlinedButton({ pick.launch(arrayOf("application/zip", "application/octet-stream")) }, Modifier.fillMaxWidth()) {

@@ -46,6 +46,8 @@ object Local {
         log(if (ready(ctx)) "تم تثبيت الأدوات ✓" else "تحذير: بنية الأرشيف ليست jdk/ gradle/ sdk/")
     }
 
+    fun licensed(ctx: Context) = File(tc(ctx), "sdk/licenses/android-sdk-license").exists()
+
     fun acceptLicenses(ctx: Context, log: (String) -> Unit) {
         val d = File(tc(ctx), "sdk/licenses"); d.mkdirs()
         File(d, "android-sdk-license").writeText("\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n84831b9409646a918e30573bab4c9c91346d8abd\n8933bad161af4178b1185d1a37fbf41ea5269c55\n")
@@ -65,9 +67,10 @@ object Local {
         val aapt2 = sdk.walkTopDown().firstOrNull { it.isFile && it.name == "aapt2" }
         File(proj, "local.properties").writeText("sdk.dir=${sdk.path}\n")
         val launcher = File(root, "gradle/lib").listFiles()!!.first { it.name.startsWith("gradle-launcher-") }
-        val cmd = mutableListOf(java(ctx).path, "-Xmx1g", "-Djava.io.tmpdir=${ctx.cacheDir.path}",
+        val cmd = mutableListOf(java(ctx).path, "-Xmx1g", "-Djava.io.tmpdir=${ctx.cacheDir.path}", "-Duser.home=${File(root, "home").path}",
             "-cp", launcher.path, "org.gradle.launcher.GradleMain",
-            if (release) "assembleRelease" else "assembleDebug", "--no-daemon", "-Dorg.gradle.appname=gradle")
+            if (release) "assembleRelease" else "assembleDebug", "--no-daemon", "-Dorg.gradle.appname=gradle",
+            "-Dorg.gradle.jvmargs=-Xmx1g -Djava.io.tmpdir=${ctx.cacheDir.path} -Duser.home=${File(root, "home").path}")
         if (offline) cmd += "--offline"
         if (aapt2 != null) cmd += "-Pandroid.aapt2FromMavenOverride=${aapt2.path}"
         val pb = ProcessBuilder(cmd).directory(proj).redirectErrorStream(true)
@@ -77,6 +80,7 @@ object Local {
             put("ANDROID_HOME", sdk.path); put("ANDROID_SDK_ROOT", sdk.path)
             put("GRADLE_USER_HOME", File(root, "gh").path)
             put("HOME", File(root, "home").path)
+            put("TMPDIR", ctx.cacheDir.path)
             put("ANDROID_USER_HOME", File(root, "home/.android").also { it.mkdirs() }.path)
         }
         log("libs: " + (File(root, "libs").list()?.sorted()?.joinToString(", ") ?: "فارغ/غير موجود"))
@@ -97,6 +101,7 @@ object Local {
         fun exec(vararg c: String) {
             val pb = ProcessBuilder(*c).redirectErrorStream(true)
             pb.environment()["JAVA_HOME"] = File(root, "jdk").path
+            pb.environment()["HOME"] = File(root, "home").path
             pb.environment()["LD_LIBRARY_PATH"] = ld(root)
             val p = pb.start(); p.inputStream.bufferedReader().forEachLine(log)
             if (p.waitFor() != 0) error("فشل: ${c[0]}")
@@ -110,7 +115,7 @@ object Local {
         val jar = File(root, "sdk").walkTopDown().firstOrNull { it.name == "apksigner.jar" }
             ?: error("apksigner.jar غير موجود داخل sdk")
         log("توقيع APK...")
-        exec(java(ctx).path, "-jar", jar.path, "sign", "--ks", ks.path, "--ks-pass", "pass:android",
+        exec(java(ctx).path, "-Duser.home=${File(root, "home").path}", "-Djava.io.tmpdir=${ctx.cacheDir.path}", "-jar", jar.path, "sign", "--ks", ks.path, "--ks-pass", "pass:android",
             "--key-pass", "pass:android", "--out", out.path, input.path)
     }
 
