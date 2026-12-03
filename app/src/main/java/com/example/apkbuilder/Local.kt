@@ -55,6 +55,28 @@ object Local {
         log("تم قبول ترخيص Android SDK")
     }
 
+    /** يستخدم إصدار Gradle المذكور في gradle-wrapper.properties للمشروع (ينزّله مرة واحدة) */
+    private fun gradleHome(ctx: Context, proj: File, offline: Boolean, log: (String) -> Unit): File {
+        val bundled = File(tc(ctx), "gradle")
+        val url = File(proj, "gradle/wrapper/gradle-wrapper.properties").takeIf { it.exists() }
+            ?.readLines()?.firstOrNull { it.trim().startsWith("distributionUrl") }
+            ?.substringAfter("=")?.replace("\\", "")?.trim() ?: return bundled
+        val ver = Regex("gradle-([0-9][^/]*?)-(bin|all)\\.zip").find(url)?.groupValues?.get(1) ?: return bundled
+        val dir = File(tc(ctx), "gradle-$ver")
+        if (File(dir, "lib").isDirectory) return dir
+        if (offline) { log("Gradle $ver غير مثبت وخيار بدون إنترنت مفعّل؛ سيُستخدم Gradle المدمج"); return bundled }
+        return try {
+            log("تنزيل Gradle $ver (مرة واحدة، قد يستغرق وقتًا)...")
+            val tmp = File(tc(ctx), "gdl").also { it.deleteRecursively(); it.mkdirs() }
+            val c = URL(url).openConnection() as HttpURLConnection
+            c.instanceFollowRedirects = true
+            c.inputStream.use { unzip(it, tmp) }
+            tmp.listFiles()!!.first { it.isDirectory }.renameTo(dir)
+            tmp.deleteRecursively()
+            dir
+        } catch (e: Exception) { log("تعذر تنزيل Gradle: ${e.message}"); bundled }
+    }
+
     fun importProject(ctx: Context, uri: Uri): File {
         val dir = File(ctx.filesDir, "project"); dir.deleteRecursively(); dir.mkdirs()
         ctx.contentResolver.openInputStream(uri)!!.use { unzip(it, dir) }
@@ -66,10 +88,14 @@ object Local {
         val root = tc(ctx); val sdk = File(root, "sdk"); File(root, "home").mkdirs()
         val aapt2 = sdk.walkTopDown().firstOrNull { it.isFile && it.name == "aapt2" }
         File(proj, "local.properties").writeText("sdk.dir=${sdk.path}\n")
-        val launcher = File(root, "gradle/lib").listFiles()!!.first { it.name.startsWith("gradle-launcher-") }
+        // تعطيل lintVital في Release: ثقيل على الهاتف ويُفشل البناء لأسباب لا تخص الكود
+        val init = File(root, "home/init.gradle")
+        init.writeText("allprojects { tasks.configureEach { t -> if (t.name.startsWith('lintVital')) t.enabled = false } }\n")
+        val gHome = gradleHome(ctx, proj, offline, log)
+        val launcher = File(gHome, "lib").listFiles()!!.first { it.name.startsWith("gradle-launcher-") }
         val cmd = mutableListOf(java(ctx).path, "-Xmx1g", "-Djava.io.tmpdir=${ctx.cacheDir.path}", "-Duser.home=${File(root, "home").path}",
             "-cp", launcher.path, "org.gradle.launcher.GradleMain",
-            if (release) "assembleRelease" else "assembleDebug", "--no-daemon", "-Dorg.gradle.appname=gradle",
+            if (release) "assembleRelease" else "assembleDebug", "--no-daemon", "-I", init.path, "-Dorg.gradle.appname=gradle",
             "-Dorg.gradle.jvmargs=-Xmx1g -Djava.io.tmpdir=${ctx.cacheDir.path} -Duser.home=${File(root, "home").path}")
         if (offline) cmd += "--offline"
         if (aapt2 != null) cmd += "-Pandroid.aapt2FromMavenOverride=${aapt2.path}"
