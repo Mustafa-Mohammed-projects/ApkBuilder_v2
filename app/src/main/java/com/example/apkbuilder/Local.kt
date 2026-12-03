@@ -12,6 +12,8 @@ import java.util.zip.ZipInputStream
 object Local {
     fun tc(ctx: Context) = File(ctx.filesDir, "tc")
     fun java(ctx: Context) = File(tc(ctx), "jdk/bin/java")
+    private fun ld(root: File) = listOf("libs", "jdk/lib", "jdk/lib/server").joinToString(":") { File(root, it).path }
+
     fun ready(ctx: Context) = java(ctx).exists() && File(tc(ctx), "gradle/lib").isDirectory
 
     private fun unzip(input: InputStream, dest: File) {
@@ -64,10 +66,12 @@ object Local {
         val pb = ProcessBuilder(cmd).directory(proj).redirectErrorStream(true)
         pb.environment().apply {
             put("JAVA_HOME", File(root, "jdk").path)
+            put("LD_LIBRARY_PATH", ld(root))
             put("ANDROID_HOME", sdk.path); put("ANDROID_SDK_ROOT", sdk.path)
             put("GRADLE_USER_HOME", File(root, "gh").path)
             put("HOME", File(root, "home").path)
         }
+        log("libs: " + (File(root, "libs").list()?.sorted()?.joinToString(", ") ?: "فارغ/غير موجود"))
         val p = pb.start()
         p.inputStream.bufferedReader().forEachLine(log)
         if (p.waitFor() != 0) error("فشل البناء (راجع السجل)")
@@ -85,6 +89,7 @@ object Local {
         fun exec(vararg c: String) {
             val pb = ProcessBuilder(*c).redirectErrorStream(true)
             pb.environment()["JAVA_HOME"] = File(root, "jdk").path
+            pb.environment()["LD_LIBRARY_PATH"] = ld(root)
             val p = pb.start(); p.inputStream.bufferedReader().forEachLine(log)
             if (p.waitFor() != 0) error("فشل: ${c[0]}")
         }
