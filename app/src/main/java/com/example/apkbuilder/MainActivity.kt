@@ -103,6 +103,9 @@ fun App() {
             Text("أو: اختيار ZIP الأدوات من الهاتف")
         }
 
+        OutlinedButton(enabled = !busy && ready, modifier = Modifier.fillMaxWidth(),
+            onClick = { run { Local.acceptLicenses(ctx, addLog) } }) { Text("قبول ترخيص Android SDK") }
+
         Text("2) المشروع")
         OutlinedButton({ pick.launch(arrayOf("application/zip", "application/octet-stream")) }, Modifier.fillMaxWidth()) {
             Text(zip?.lastPathSegment ?: "اختيار مشروع Kotlin (ZIP)")

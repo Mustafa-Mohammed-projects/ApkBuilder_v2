@@ -46,6 +46,13 @@ object Local {
         log(if (ready(ctx)) "تم تثبيت الأدوات ✓" else "تحذير: بنية الأرشيف ليست jdk/ gradle/ sdk/")
     }
 
+    fun acceptLicenses(ctx: Context, log: (String) -> Unit) {
+        val d = File(tc(ctx), "sdk/licenses"); d.mkdirs()
+        File(d, "android-sdk-license").writeText("\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n84831b9409646a918e30573bab4c9c91346d8abd\n8933bad161af4178b1185d1a37fbf41ea5269c55\n")
+        File(d, "android-sdk-preview-license").writeText("\n84831b9409646a918e30573bab4c9c91346d8abd\n504667f4c0de7af1a06de9f4b1727b84351f2910\n")
+        log("تم قبول ترخيص Android SDK")
+    }
+
     fun importProject(ctx: Context, uri: Uri): File {
         val dir = File(ctx.filesDir, "project"); dir.deleteRecursively(); dir.mkdirs()
         ctx.contentResolver.openInputStream(uri)!!.use { unzip(it, dir) }
@@ -70,6 +77,7 @@ object Local {
             put("ANDROID_HOME", sdk.path); put("ANDROID_SDK_ROOT", sdk.path)
             put("GRADLE_USER_HOME", File(root, "gh").path)
             put("HOME", File(root, "home").path)
+            put("ANDROID_USER_HOME", File(root, "home/.android").also { it.mkdirs() }.path)
         }
         log("libs: " + (File(root, "libs").list()?.sorted()?.joinToString(", ") ?: "فارغ/غير موجود"))
         val p = pb.start()
